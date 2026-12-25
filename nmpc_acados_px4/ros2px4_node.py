@@ -10,6 +10,7 @@ This node implements NMPC control for a quadrotor using:
 
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
+from rclpy.task import Future
 from rclpy.qos import (
     QoSProfile,
     ReliabilityPolicy,
@@ -118,6 +119,7 @@ class OffboardControl(Node):
 
         # Each group runs in its own thread (MultiThreadedExecutor in run_node.py), so
         # that a slow solve delays neither the published commands nor the state.
+        self.finished = Future()   # set after landing
         self.solve_group = MutuallyExclusiveCallbackGroup()
         self.publish_group = MutuallyExclusiveCallbackGroup()
         self.state_group = MutuallyExclusiveCallbackGroup()
@@ -575,13 +577,17 @@ class OffboardControl(Node):
                                throttle_duration_sec=1.0)
 
     def publish_control_timer_callback(self) -> None:
+        if self.finished.done():
+            return
         throttle_val = 0.3
         if self.in_land_mode:
             self.get_logger().info("In land mode...")
             if abs(self.z) < 0.71 if self.sim else abs(self.z) < 0.64:
                 self.get_logger().info("Landed, disarming...")
                 disarm(self)
-                exit(0)
+                # exit() would only end this callback's thread; run_node.py waits for this
+                self.finished.set_result(True)
+                return
 
         if not self.killswitch_and_flight_phase():
             return

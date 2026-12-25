@@ -285,7 +285,7 @@ def main():
             logger = Logger(log_file, base_path)
             logger.stream(offboard_control_node)
         executor.add_node(offboard_control_node)
-        executor.spin()
+        executor.spin_until_future_complete(offboard_control_node.finished)
     except KeyboardInterrupt:
         print("\nKeyboard interrupt (Ctrl+C)")
     except Exception as e:
