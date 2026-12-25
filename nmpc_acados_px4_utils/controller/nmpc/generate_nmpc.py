@@ -42,7 +42,7 @@ class QuadrotorEulerErrMPC:
 
         # C code export dir and JSON path
         self.code_export_directory = os.path.join(gen_root, f"{self.model_name}_mpc_c_generated_code")
-        self.json_path = os.path.join(gen_root, f"{self.model_name}_mpc_acados_ocp.json")
+        self.json_path = os.path.join(self.code_export_directory, f"{self.model_name}_mpc_acados_ocp.json")
 
         if self.generate_c_code:
             print("\n[acados] Generating/compiling fresh MPC (euler_err)...\n")
@@ -160,7 +160,11 @@ class QuadrotorEulerErrMPC:
         ocp.constraints.x0 = x0
 
         # --- Generate solver ---
-        AcadosOcpSolver.generate(ocp, json_file=self.json_path)
+        if hasattr(ocp, 'code_gen_options'):  # acados >= 0.5.6
+            ocp.code_gen_options.json_file = self.json_path
+            AcadosOcpSolver.generate(ocp)
+        else:
+            AcadosOcpSolver.generate(ocp, json_file=self.json_path)
         AcadosOcpSolver.build(ocp.code_export_directory, with_cython=True)
 
         # Import compiled module

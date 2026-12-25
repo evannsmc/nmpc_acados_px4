@@ -53,7 +53,7 @@ def codegen_dir() -> Path:
 
 
 def json_path() -> Path:
-    return generated_root() / f"{MODEL_NAME}_mpc_acados_ocp.json"
+    return codegen_dir() / f"{MODEL_NAME}_mpc_acados_ocp.json"
 
 
 def stamp_path() -> Path:
