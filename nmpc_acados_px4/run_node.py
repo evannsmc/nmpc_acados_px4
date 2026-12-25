@@ -277,6 +277,7 @@ def main():
         print("\nInitializing Offboard Control Node")
         if logging_enabled:
             logger = Logger(log_file, base_path)
+            logger.stream(offboard_control_node)
         rclpy.spin(offboard_control_node)
     except KeyboardInterrupt:
         print("\nKeyboard interrupt (Ctrl+C)")

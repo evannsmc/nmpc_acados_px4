@@ -80,6 +80,7 @@ class OffboardControl(Node):
         self.sim = platform_type == PlatformType.SIM
         self.platform_type = platform_type
         self.feedforward = feedforward
+        self.cycle_time = 0.0
         self.compute_time = 0.0  # set each control step; init so the data-log timer can't AttributeError before the first solve
         self.trajectory_type = trajectory
         self.hover_mode = hover_mode
@@ -252,6 +253,7 @@ class OffboardControl(Node):
             self.trajectory_time_logtype = LogType("traj_time", 8)
             self.reference_time_logtype = LogType("ref_time", 9)
             self.comptime_logtype = LogType("comp_time", 10)
+            self.cycle_time_logtype = LogType("cycle_time", 10)
 
             # State logs
             self.x_logtype = LogType("x", 11)
@@ -521,6 +523,7 @@ class OffboardControl(Node):
         self.trajectory_time_logtype.append(self.trajectory_time)
         self.reference_time_logtype.append(self.reference_time)
         self.comptime_logtype.append(self.compute_time)
+        self.cycle_time_logtype.append(self.cycle_time)
 
         self.x_logtype.append(self.x)
         self.y_logtype.append(self.y)
@@ -626,6 +629,7 @@ class OffboardControl(Node):
 
         self.trajectory_time = time.time() - self.trajectory_T0
         self.reference_time = self.trajectory_time + self.T_LOOKAHEAD
+        t_cycle = time.time()
         # self.get_logger().warning(
         #     f"\nTrajectory time: {self.trajectory_time:.2f}s, Reference time: {self.reference_time:.2f}s",
         #     throttle_duration_sec=throttle_val)
@@ -711,6 +715,7 @@ class OffboardControl(Node):
         t0 = time.time()
         self.controller_handler()
         self.compute_time = time.time() - t0
+        self.cycle_time = time.time() - t_cycle   # including the reference
         # self.get_logger().warning(f"\nMPC Solver Status: {self.status}", throttle_duration_sec=throttle_val)
         self.get_logger().info(
             f"\nControl computation time: {self.compute_time:.4f}s, Good for {1.0 / self.compute_time:.2f} Hz",
