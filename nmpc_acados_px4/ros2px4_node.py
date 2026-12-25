@@ -8,6 +8,7 @@ This node implements NMPC control for a quadrotor using:
 - Stage-wise parameters for reference passing
 """
 
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
 from rclpy.qos import (
     QoSProfile,
@@ -47,6 +48,7 @@ from quad_trajectories import (
 from nmpc_acados_px4_utils.controller.nmpc import (
     DEFAULT_HORIZON,
     DEFAULT_NUM_STEPS,
+    ControlPlan,
     QuadrotorEulerModel,
     QuadrotorEulerErrMPC
 )
@@ -114,6 +116,12 @@ class OffboardControl(Node):
             depth=1
         )
 
+        # Each group runs in its own thread (MultiThreadedExecutor in run_node.py), so
+        # that a slow solve delays neither the published commands nor the state.
+        self.solve_group = MutuallyExclusiveCallbackGroup()
+        self.publish_group = MutuallyExclusiveCallbackGroup()
+        self.state_group = MutuallyExclusiveCallbackGroup()
+
         # ----------------------- Publishers --------------------------
         self.offboard_control_mode_publisher = self.create_publisher(
             OffboardControlMode, '/fmu/in/offboard_control_mode', qos_profile)
@@ -131,7 +139,7 @@ class OffboardControl(Node):
         self.prev_mocap_psi: float = 0.0
         self.vehicle_odometry_subscriber = self.create_subscription(
             VehicleOdometry, '/fmu/out/vehicle_odometry',
-            self.vehicle_odometry_callback, qos_profile)
+            self.vehicle_odometry_callback, qos_profile, callback_group=self.state_group)
 
         self.in_offboard_mode: bool = False
         self.armed: bool = False
@@ -187,10 +195,8 @@ class OffboardControl(Node):
             num_steps=num_steps
         )
 
-        # Buffer for predicted control sequence
-        self.control_buffer = np.zeros((num_steps, self.nu))
-        self.buffer_index = 0
-        self.buffer_valid = False
+        # The latest solution; replaced as a whole when a new one is ready
+        self.plan: ControlPlan | None = None
 
         # Initial test solve
         pos0 = np.array([0.01, 0.02, -self.HOVER_HEIGHT])
@@ -288,11 +294,13 @@ class OffboardControl(Node):
 
         self.publish_control_timer_period = 1.0 / 100.0
         self.publish_control_timer = self.create_timer(self.publish_control_timer_period,
-                                                       self.publish_control_timer_callback)
+                                                       self.publish_control_timer_callback,
+                                                       callback_group=self.publish_group)
 
         self.compute_control_timer_period = 1.0 / 100.0
         self.compute_control_timer = self.create_timer(self.compute_control_timer_period,
-                                                       self.compute_control_timer_callback)
+                                                       self.compute_control_timer_callback,
+                                                       callback_group=self.solve_group)
 
     def time_and_compare(self, func, *args, **kwargs):
         """Function to time a function call and return its output along with the time taken."""
@@ -585,8 +593,10 @@ class OffboardControl(Node):
             self.publish_position_setpoint(*hover_pose)
 
         elif self.flight_phase is FlightPhase.CUSTOM:
-            if self.buffer_valid:
-                current_control = self.control_buffer[self.buffer_index, :]
+            plan = self.plan   # the solver thread may replace it at any time
+            if plan is not None:
+                stage = plan.index(time.monotonic())
+                current_control = plan.u[stage, :]
 
                 new_force = float(current_control[0])
                 new_throttle = float(self.platform.get_throttle_from_force(new_force))
@@ -596,11 +606,10 @@ class OffboardControl(Node):
                 new_yaw_rate = float(current_control[3])
                 self.normalized_input = [new_throttle, new_roll_rate, new_pitch_rate, new_yaw_rate]
                 self.get_logger().warning(
-                    f"Publishing buffer[{self.buffer_index}]: [thrust, r, p, y] = {current_control}",
+                    f"Publishing plan[{stage}]: [thrust, r, p, y] = {current_control}",
                     throttle_duration_sec=throttle_val)
 
                 self.publish_rates_setpoint(*self.normalized_input)
-                self.buffer_index = min(self.buffer_index + 1, len(self.control_buffer) - 1)
 
         elif self.flight_phase is FlightPhase.RETURN:
             hover_pose = [0., 0., -self.HOVER_HEIGHT, 0.]
@@ -724,9 +733,7 @@ class OffboardControl(Node):
         self.new_input = self.new_inputs[0, :].flatten()
         # self.get_logger().warning(f"\nNew control input: {self.new_input}", throttle_duration_sec=throttle_val)
 
-        self.control_buffer = self.new_inputs
-        self.buffer_index = 0
-        self.buffer_valid = True
+        self.plan = ControlPlan(self.state_time, self.new_inputs, self.horizon / self.num_steps)
 
     def controller_handler(self):
         """Wrapper for controller computation."""
@@ -745,6 +752,7 @@ class OffboardControl(Node):
         self.u_ff_traj – (N, 4) feedforward control [df, dphi, dth, dpsi] per
                       stage, or None (→ hover_ctrl used inside solver).
         """
+        self.state_time = time.monotonic()
         u_nmpc, _, status = self.mpc_solver.solve_mpc_control(
             self.nmpc_state, self.reff, self.last_input, nx=9, nu=4, verbose=False,
             u_ref_traj=self.u_ff_traj)

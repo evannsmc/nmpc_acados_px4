@@ -106,18 +106,15 @@ def write_solver_stamp(spec: SolverSpec) -> None:
 
 def missing_solver_artifacts() -> list[str]:
     missing: list[str] = []
-    required_paths = {
-        "codegen_dir": codegen_dir(),
-        "json": json_path(),
-        "header": codegen_dir() / f"acados_solver_{MODEL_NAME}.h",
-        "shared_lib": codegen_dir() / f"libacados_ocp_solver_{MODEL_NAME}.so",
+    # acados >= 0.5.6 adds a prefix and a hash of the formulation to the file names.
+    required = {
+        "json": json_path().name,
+        "header": f"acados_solver_*{MODEL_NAME}*.h",
+        "shared_lib": f"libacados_ocp_solver_*{MODEL_NAME}*.so",
     }
-    for label, path in required_paths.items():
-        if not path.exists():
-            missing.append(f"{label}:{path}")
-
-    if not any(codegen_dir().glob("acados_ocp_solver_pyx*.so")):
-        missing.append(f"python_solver:{codegen_dir() / 'acados_ocp_solver_pyx*.so'}")
+    for label, pattern in required.items():
+        if not any(codegen_dir().glob(pattern)):
+            missing.append(f"{label}:{codegen_dir() / pattern}")
     return missing
 
 

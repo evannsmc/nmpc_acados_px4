@@ -14,9 +14,9 @@ Key improvement: Wrapped yaw error using atan2(sin, cos) for proper angle wrappi
 from acados_template import AcadosOcp, AcadosOcpSolver, AcadosModel
 import numpy as np
 from nmpc_acados_px4_utils.controller.nmpc.acados_model import QuadrotorEulerModel
-import importlib, sys, os
+import glob
+import os
 from scipy.linalg import block_diag
-import time
 
 
 class QuadrotorEulerErrMPC:
@@ -44,26 +44,12 @@ class QuadrotorEulerErrMPC:
         self.code_export_directory = os.path.join(gen_root, f"{self.model_name}_mpc_c_generated_code")
         self.json_path = os.path.join(self.code_export_directory, f"{self.model_name}_mpc_acados_ocp.json")
 
-        if self.generate_c_code:
-            print("\n[acados] Generating/compiling fresh MPC (euler_err)...\n")
-            self.generate_mpc()
-            print("[acados] Done.")
-        else:
-            try:
-                print("\n[acados] Trying to load compiled MPC (euler_err); will generate if not found...\n")
-                sys.path.append(self.code_export_directory)
-                acados_ocp_solver_pyx = importlib.import_module('acados_ocp_solver_pyx')
-                self.ocp_solver = acados_ocp_solver_pyx.AcadosOcpSolverCython(
-                    self.model_name, 'SQP', self.num_steps
-                )
-            except ImportError:
-                print("[acados] Compiled MPC not found. Generating now...")
-                self.generate_mpc()
-                print("[acados] Done! Control stack should begin in two seconds...")
-                time.sleep(2)
+        # The ctypes interface releases Python's global lock while acados solves, so other
+        # threads keep running (publishing, odometry). The Cython one does not.
+        self.ocp_solver = self.create_solver(generate=self.generate_c_code)
 
-    def generate_mpc(self):
-        """Generate the MPC with error-based NONLINEAR_LS cost."""
+    def build_ocp(self) -> AcadosOcp:
+        """The MPC with error-based NONLINEAR_LS cost."""
         # Get dynamics and cost expressions from model
         f_expl, f_impl, x, xdot, u, full_ref, cost_y_expr, cost_y_expr_e = self.quad.dynamics()
 
@@ -159,24 +145,19 @@ class QuadrotorEulerErrMPC:
         x0 = np.hstack((pos, vel, euler0))
         ocp.constraints.x0 = x0
 
-        # --- Generate solver ---
+        return ocp
+
+    def create_solver(self, generate: bool) -> AcadosOcpSolver:
+        """Load the compiled solver, or generate and compile it first."""
+        lib = os.path.join(self.code_export_directory, 'libacados_ocp_solver_*.so')
+        generate = generate or not glob.glob(lib) or not os.path.exists(self.json_path)
+        print(f"\n[acados] {'Generating and compiling' if generate else 'Loading compiled'} MPC (euler_err)...\n")
+        ocp = self.build_ocp()
         if hasattr(ocp, 'code_gen_options'):  # acados >= 0.5.6
             ocp.code_gen_options.json_file = self.json_path
-            AcadosOcpSolver.generate(ocp)
-        else:
-            AcadosOcpSolver.generate(ocp, json_file=self.json_path)
-        AcadosOcpSolver.build(ocp.code_export_directory, with_cython=True)
-
-        # Import compiled module
-        mod_path = os.path.join(self.code_export_directory, "acados_ocp_solver_pyx.so")
-        spec = importlib.util.spec_from_file_location("acados_ocp_solver_pyx", mod_path)  # type: ignore
-        mod = importlib.util.module_from_spec(spec)  # type: ignore
-        spec.loader.exec_module(mod)
-        acados_ocp_solver_pyx = mod
-
-        self.ocp_solver = acados_ocp_solver_pyx.AcadosOcpSolverCython(
-            self.model_name, 'SQP', self.num_steps
-        )
+            return AcadosOcpSolver(ocp, generate=generate, build=generate, verbose=generate)
+        return AcadosOcpSolver(ocp, json_file=self.json_path, generate=generate, build=generate,
+                               verbose=generate)
 
     def solve_mpc_control(self, x0, xd, last_u, nx, nu, verbose=False, u_ref_traj=None):
         """
@@ -237,23 +218,16 @@ class QuadrotorEulerErrMPC:
         #     toward rest.  With feedforward it is biased toward the nominal
         #     control the trajectory demands, so the optimiser only needs to find
         #     the residual correction rather than the full control from scratch.
-        for i in range(N):
-            p_ref     = xd[i, 0:3]
-            v_ref     = xd[i, 3:6]
-            euler_ref = xd[i, 6:9]
-            u_ref = np.array(u_ref_traj[i]) if u_ref_traj is not None else self.hover_ctrl
-
-            param_i = np.hstack((p_ref, v_ref, euler_ref, u_ref))
-            ocp_solver.set(i, 'p', param_i)  # type: ignore
-
-        # Terminal stage: same structure but Acados uses it for the terminal cost
-        # (no u_err term, but u_ref is still required in the parameter vector).
-        p_ref_e     = xd[-1, 0:3]
-        v_ref_e     = xd[-1, 3:6]
-        euler_ref_e = xd[-1, 6:9]
-        u_ref_e = np.array(u_ref_traj[-1]) if u_ref_traj is not None else self.hover_ctrl
-        param_e = np.hstack((p_ref_e, v_ref_e, euler_ref_e, u_ref_e))
-        ocp_solver.set(N, 'p', param_e)  # type: ignore
+        #
+        # The terminal stage repeats the last reference.
+        u_ref = np.tile(self.hover_ctrl, (N, 1)) if u_ref_traj is None else np.asarray(u_ref_traj)
+        params = np.hstack((np.asarray(xd)[:, 0:9], u_ref))
+        params = np.vstack((params, params[-1:]))
+        if hasattr(ocp_solver, 'set_flat'):   # one call instead of N + 1
+            ocp_solver.set_flat('p', params.ravel())
+        else:
+            for i, param in enumerate(params):
+                ocp_solver.set(i, 'p', param)
 
         # Solve the OCP
         status = ocp_solver.solve()  # type: ignore
@@ -264,12 +238,11 @@ class QuadrotorEulerErrMPC:
             raise Exception(f'acados returned status {status}.')
 
         # Extract solution
-        simX = np.ndarray((N + 1, nx))
-        simU = np.ndarray((N, nu))
-
-        for i in range(N):
-            simX[i, :] = self.ocp_solver.get(i, "x")  # type: ignore
-            simU[i, :] = self.ocp_solver.get(i, "u")  # type: ignore
-        simX[N, :] = self.ocp_solver.get(N, "x")  # type: ignore
+        if hasattr(ocp_solver, 'get_flat'):
+            simX = ocp_solver.get_flat('x').reshape(N + 1, nx)
+            simU = ocp_solver.get_flat('u').reshape(N, nu)
+        else:
+            simX = np.array([ocp_solver.get(i, 'x') for i in range(N + 1)])
+            simU = np.array([ocp_solver.get(i, 'u') for i in range(N)])
 
         return simU, simX, status
