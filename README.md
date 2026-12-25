@@ -308,7 +308,9 @@ If it runs and plots with no errors, you're done!
 
 ## Late solves
 
-Solving, publishing (100 Hz) and odometry run in separate threads. The latest solution is
+The solver has its own thread; publishing (100 Hz), odometry and everything else stay in the
+thread that spins the node. (rclpy's `MultiThreadedExecutor` is not an alternative: its threads
+competed for Python's global lock and stalled the solves for up to 0.3 s.) The latest solution is
 played back by elapsed time, one stage per `horizon / num_steps` = 40 ms, counted from when
 its initial state was read. If a solve takes longer than its 10 ms, the previous plan simply
 continues until the new one is ready. This needs acados' ctypes interface, which releases

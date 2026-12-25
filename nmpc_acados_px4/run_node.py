@@ -1,7 +1,6 @@
 """Entry point for the NMPC Acados Fixed Euler Error control ROS2 node."""
 
 import rclpy
-from rclpy.executors import MultiThreadedExecutor
 import sys
 import traceback
 import argparse
@@ -266,9 +265,7 @@ def main():
         feedforward=feedforward,
     )
 
-    # Solving, publishing, odometry, and the rest (heartbeat, logging)
-    executor = MultiThreadedExecutor(num_threads=4)
-    # Let a thread wait at most 0.5 ms (default 5 ms) for another one's Python code
+    # Let the solver thread wait at most 0.5 ms (default 5 ms) for the other one's Python code
     sys.setswitchinterval(5e-4)
     logger = None
 
@@ -284,15 +281,14 @@ def main():
         if logging_enabled:
             logger = Logger(log_file, base_path)
             logger.stream(offboard_control_node)
-        executor.add_node(offboard_control_node)
-        executor.spin_until_future_complete(offboard_control_node.finished)
+        rclpy.spin(offboard_control_node)
     except KeyboardInterrupt:
         print("\nKeyboard interrupt (Ctrl+C)")
     except Exception as e:
         print(f"\nError: {e}")
         traceback.print_exc()
     finally:
-        executor.shutdown(timeout_sec=1.0)
+        offboard_control_node.stop_solver()
         if pyjoules and offboard_control_node.csv_handler:
             print("Saving PyJoules energy data...")
             offboard_control_node.csv_handler.save_data()

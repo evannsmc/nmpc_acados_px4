@@ -8,9 +8,7 @@ This node implements NMPC control for a quadrotor using:
 - Stage-wise parameters for reference passing
 """
 
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
-from rclpy.task import Future
 from rclpy.qos import (
     QoSProfile,
     ReliabilityPolicy,
@@ -58,6 +56,7 @@ from nmpc_acados_px4_utils.main_utils import BANNER
 from nmpc_acados_px4_utils.transformations.adjust_yaw import adjust_yaw
 from nmpc_acados_px4_utils.px4_utils.flight_phases import FlightPhase
 
+import threading
 import time
 import jax
 import numpy as np
@@ -117,13 +116,6 @@ class OffboardControl(Node):
             depth=1
         )
 
-        # Each group runs in its own thread (MultiThreadedExecutor in run_node.py), so
-        # that a slow solve delays neither the published commands nor the state.
-        self.finished = Future()   # set after landing
-        self.solve_group = MutuallyExclusiveCallbackGroup()
-        self.publish_group = MutuallyExclusiveCallbackGroup()
-        self.state_group = MutuallyExclusiveCallbackGroup()
-
         # ----------------------- Publishers --------------------------
         self.offboard_control_mode_publisher = self.create_publisher(
             OffboardControlMode, '/fmu/in/offboard_control_mode', qos_profile)
@@ -141,7 +133,7 @@ class OffboardControl(Node):
         self.prev_mocap_psi: float = 0.0
         self.vehicle_odometry_subscriber = self.create_subscription(
             VehicleOdometry, '/fmu/out/vehicle_odometry',
-            self.vehicle_odometry_callback, qos_profile, callback_group=self.state_group)
+            self.vehicle_odometry_callback, qos_profile)
 
         self.in_offboard_mode: bool = False
         self.armed: bool = False
@@ -296,13 +288,33 @@ class OffboardControl(Node):
 
         self.publish_control_timer_period = 1.0 / 100.0
         self.publish_control_timer = self.create_timer(self.publish_control_timer_period,
-                                                       self.publish_control_timer_callback,
-                                                       callback_group=self.publish_group)
+                                                       self.publish_control_timer_callback)
 
-        self.compute_control_timer_period = 1.0 / 100.0
-        self.compute_control_timer = self.create_timer(self.compute_control_timer_period,
-                                                       self.compute_control_timer_callback,
-                                                       callback_group=self.solve_group)
+        # The solver has its own thread, so that a slow solve delays neither the published
+        # commands nor the state. Everything else stays in the thread that spins the node:
+        # rclpy's MultiThreadedExecutor made the solves several times slower, because its
+        # threads compete for Python's global lock.
+        self.compute_control_period = 1.0 / 100.0
+        self.solver_error: Exception | None = None
+        self._stop_solver = threading.Event()
+        self._solver_thread = threading.Thread(target=self._solver_loop, daemon=True)
+        self._solver_thread.start()
+
+    def _solver_loop(self) -> None:
+        next_time = time.monotonic()
+        while not self._stop_solver.is_set():
+            try:
+                self.compute_control()
+            except Exception as e:   # raised by the publish timer, in the main thread
+                self.solver_error = e
+                return
+            # After a late solve, continue at once and skip the missed periods
+            next_time = max(next_time + self.compute_control_period, time.monotonic())
+            self._stop_solver.wait(next_time - time.monotonic())
+
+    def stop_solver(self) -> None:
+        self._stop_solver.set()
+        self._solver_thread.join(timeout=1.0)
 
     def time_and_compare(self, func, *args, **kwargs):
         """Function to time a function call and return its output along with the time taken."""
@@ -577,17 +589,15 @@ class OffboardControl(Node):
                                throttle_duration_sec=1.0)
 
     def publish_control_timer_callback(self) -> None:
-        if self.finished.done():
-            return
+        if self.solver_error is not None:
+            raise self.solver_error
         throttle_val = 0.3
         if self.in_land_mode:
             self.get_logger().info("In land mode...")
             if abs(self.z) < 0.71 if self.sim else abs(self.z) < 0.64:
                 self.get_logger().info("Landed, disarming...")
                 disarm(self)
-                # exit() would only end this callback's thread; run_node.py waits for this
-                self.finished.set_result(True)
-                return
+                exit(0)
 
         if not self.killswitch_and_flight_phase():
             return
@@ -627,7 +637,7 @@ class OffboardControl(Node):
             if abs(self.z) < 0.64:
                 land(self)
 
-    def compute_control_timer_callback(self) -> None:
+    def compute_control(self) -> None:
         if not self.killswitch_and_flight_phase():
             return
         if not self.get_offboard_health():
