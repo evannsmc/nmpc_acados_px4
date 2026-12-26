@@ -123,6 +123,13 @@ def create_parser():
         help='Enable feedforward for the trajectory'
     )
 
+    parser.add_argument(
+        '--solve-rate',
+        type=float,
+        default=100.0,
+        help='NMPC solves per second (default: 100). Commands are always sent at 100 Hz, from the newest plan'
+    )
+
     return parser
 
 
@@ -263,6 +270,7 @@ def main():
         logging_enabled=logging_enabled,
         flight_period_=flight_period,
         feedforward=feedforward,
+        solve_rate=args.solve_rate,
     )
 
     # Let the solver thread wait at most 0.5 ms (default 5 ms) for the other one's Python code

@@ -75,7 +75,8 @@ class OffboardControl(Node):
     def __init__(self, platform_type: PlatformType, trajectory: TrajectoryType = TrajectoryType.HOVER, hover_mode: int | None = None,
                  double_speed: bool = True, short: bool = False, spin: bool = False,
                  pyjoules: bool = False, csv_handler: CSVHandler | None = None, logging_enabled: bool = False,
-                 flight_period_: bool | None = None, feedforward: bool = False) -> None:
+                 flight_period_: bool | None = None, feedforward: bool = False,
+                 solve_rate: float = 100.0) -> None:
 
         super().__init__('nmpc_euler_err_offboard_node')
         self.get_logger().info(f"{BANNER}Initializing ROS 2 node: '{self.__class__.__name__}'{BANNER}")
@@ -83,6 +84,7 @@ class OffboardControl(Node):
         self.platform_type = platform_type
         self.feedforward = feedforward
         self.cycle_time = 0.0
+        self.compute_cpu_time = 0.0
         self.compute_time = 0.0  # set each control step; init so the data-log timer can't AttributeError before the first solve
         self.trajectory_type = trajectory
         self.hover_mode = hover_mode
@@ -254,6 +256,7 @@ class OffboardControl(Node):
             self.reference_time_logtype = LogType("ref_time", 9)
             self.comptime_logtype = LogType("comp_time", 10)
             self.cycle_time_logtype = LogType("cycle_time", 10)
+            self.comp_cpu_time_logtype = LogType("comp_cpu_time", 10)
 
             # State logs
             self.x_logtype = LogType("x", 11)
@@ -294,7 +297,7 @@ class OffboardControl(Node):
         # commands nor the state. Everything else stays in the thread that spins the node:
         # rclpy's MultiThreadedExecutor made the solves several times slower, because its
         # threads compete for Python's global lock.
-        self.compute_control_period = 1.0 / 100.0
+        self.compute_control_period = 1.0 / solve_rate
         self.solver_error: Exception | None = None
         self._stop_solver = threading.Event()
         self._solver_thread = threading.Thread(target=self._solver_loop, daemon=True)
@@ -546,6 +549,7 @@ class OffboardControl(Node):
         self.reference_time_logtype.append(self.reference_time)
         self.comptime_logtype.append(self.compute_time)
         self.cycle_time_logtype.append(self.cycle_time)
+        self.comp_cpu_time_logtype.append(self.compute_cpu_time)
 
         self.x_logtype.append(self.x)
         self.y_logtype.append(self.y)
@@ -738,7 +742,9 @@ class OffboardControl(Node):
         #                           throttle_duration_sec=throttle_val)
 
         t0 = time.time()
+        cpu0 = time.thread_time()   # CPU time of the solver thread: waiting for other programs does not count
         self.controller_handler()
+        self.compute_cpu_time = time.thread_time() - cpu0
         self.compute_time = time.time() - t0
         self.cycle_time = time.time() - t_cycle   # including the reference
         # self.get_logger().warning(f"\nMPC Solver Status: {self.status}", throttle_duration_sec=throttle_val)
