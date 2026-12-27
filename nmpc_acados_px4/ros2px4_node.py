@@ -42,6 +42,7 @@ from quad_trajectories import (
     TrajectoryType,
     TRAJ_REGISTRY,
     generate_reference_trajectory,
+    ease_in,
     generate_feedforward_trajectory,
 )
 from nmpc_acados_px4_utils.controller.nmpc import (
@@ -77,7 +78,7 @@ class OffboardControl(Node):
                  pyjoules: bool = False, csv_handler: CSVHandler | None = None, logging_enabled: bool = False,
                  flight_period_: bool | None = None, feedforward: bool = False,
                  solve_rate: float = 100.0, weights=None, max_rate: float | None = None,
-                 horizon: float = DEFAULT_HORIZON) -> None:
+                 horizon: float = DEFAULT_HORIZON, ease_in_s: float = 0.0) -> None:
 
         super().__init__('nmpc_euler_err_offboard_node')
         self.get_logger().info(f"{BANNER}Initializing ROS 2 node: '{self.__class__.__name__}'{BANNER}")
@@ -173,6 +174,9 @@ class OffboardControl(Node):
         self.last_input = np.array([self.first_thrust, 0.0, 0.0, 0.0])
         self.normalized_input = [self.platform.get_throttle_from_force(self.first_thrust), 0.0, 0.0, 0.0]
 
+        self.ease_in_s = ease_in_s
+        self.failed_solves = 0      # in a row
+
         # ===== MPC Setup (Error-Based Euler) =====
         print("\n[Quadrotor MPC] Initializing NMPC with wrapped yaw error...")
         model = QuadrotorEulerModel(mass=self.platform.mass)
@@ -193,7 +197,7 @@ class OffboardControl(Node):
             variant='' if horizon == DEFAULT_HORIZON else f'_{horizon:g}s'
         )
         self.mpc_solver.set_tuning(weights, max_rate)
-        print(f"[Quadrotor MPC] Tuning: weights {weights or 'default'}, max rate {max_rate or 'default'}, horizon {horizon}")
+        print(f"[Quadrotor MPC] Tuning: weights {weights or 'default'}, max rate {max_rate or 'default'}, horizon {horizon}, ease in {ease_in_s} s")
 
         # The latest solution; replaced as a whole when a new one is ready
         self.plan: ControlPlan | None = None
@@ -331,6 +335,9 @@ class OffboardControl(Node):
         elapsed_time = end_time - start_time
         return result, elapsed_time
 
+    def main_trajectory(self):
+        return ease_in(TRAJ_REGISTRY[self.ref_type], [0., 0., -self.HOVER_HEIGHT, 0.], self.ease_in_s)
+
     def jit_compile_trajectories(self) -> None:
         """Pre-compile JIT trajectory functions."""
         print("\n[JIT Compilation] Pre-compiling trajectory functions...")
@@ -379,8 +386,10 @@ class OffboardControl(Node):
             ctx = TrajContext(sim=self.sim, hover_mode=self.hover_mode, spin=self.spin,
                               double_speed=False if self.ref_type == TrajectoryType.FIG8_CONTRACTION else self.double_speed,
                               short=self.short)
-            traj_fn = TRAJ_REGISTRY[self.ref_type]
-            horizon, num_steps = self.horizon, self.num_steps
+            traj_fn = self.main_trajectory()
+            # Samples at the starts of the num_steps stages, not at both ends of the horizon
+            num_steps = self.num_steps
+            horizon = self.horizon * (num_steps - 1) / num_steps
             self._ff_traj_jit = jax.jit(
                 lambda t_start: generate_feedforward_trajectory(traj_fn, ctx, t_start, horizon, num_steps))
 
@@ -403,8 +412,9 @@ class OffboardControl(Node):
             sim=self.sim, hover_mode=self.hover_mode, spin=self.spin,
             double_speed=False if self.ref_type == TrajectoryType.FIG8_CONTRACTION else self.double_speed,
             short=self.short)
-        _traj_fn_main = TRAJ_REGISTRY[self.ref_type]
-        _horizon, _num_steps = self.horizon, self.num_steps
+        _traj_fn_main = self.main_trajectory()
+        _num_steps = self.num_steps
+        _horizon = self.horizon * (_num_steps - 1) / _num_steps
         self._traj_jit = jax.jit(
             lambda t_start: generate_reference_trajectory(_traj_fn_main, t_start, _horizon, _num_steps, _ctx_main))
         r, rd = self._traj_jit(0.0)
@@ -747,7 +757,7 @@ class OffboardControl(Node):
 
         t0 = time.time()
         cpu0 = time.thread_time()   # CPU time of the solver thread: waiting for other programs does not count
-        self.controller_handler()
+        solved = self.controller_handler()
         self.compute_cpu_time = time.thread_time() - cpu0
         self.compute_time = time.time() - t0
         self.cycle_time = time.time() - t_cycle   # including the reference
@@ -755,6 +765,9 @@ class OffboardControl(Node):
         self.get_logger().info(
             f"\nControl computation time: {self.compute_time:.4f}s, Good for {1.0 / self.compute_time:.2f} Hz",
             throttle_duration_sec=throttle_val)
+
+        if not solved:
+            return
 
         self.new_input = self.new_inputs[0, :].flatten()
         # self.get_logger().warning(f"\nNew control input: {self.new_input}", throttle_duration_sec=throttle_val)
@@ -765,9 +778,8 @@ class OffboardControl(Node):
         """Wrapper for controller computation."""
         if self.pyjoules_on:
             with EnergyContext(handler=self.csv_handler, domains=[RaplPackageDomain(0)]):  # type: ignore
-                self.controller()
-        else:
-            self.controller()
+                return self.controller()
+        return self.controller()
 
     def controller(self):
         """Compute control input using error-based NMPC.
@@ -779,11 +791,26 @@ class OffboardControl(Node):
                       stage, or None (→ hover_ctrl used inside solver).
         """
         self.state_time = time.monotonic()
-        u_nmpc, _, status = self.mpc_solver.solve_mpc_control(
-            self.nmpc_state, self.reff, self.last_input, nx=9, nu=4, verbose=False,
-            u_ref_traj=self.u_ff_traj)
+        for attempt in range(2):
+            try:
+                u_nmpc, _, status = self.mpc_solver.solve_mpc_control(
+                    self.nmpc_state, self.reff, self.last_input, nx=9, nu=4, verbose=False,
+                    u_ref_traj=self.u_ff_traj)
+                break
+            except Exception as e:
+                # A failed step leaves a bad iterate behind, from which the next solve would start
+                self.get_logger().warning(f'{e} Restarting the solver.')
+                self.mpc_solver.restart(self.nmpc_state, self.reff)
+        else:
+            # Keep playing back the previous plan, unless this goes on for too long
+            self.failed_solves += 1
+            if self.failed_solves > 10:
+                raise RuntimeError('acados failed in more than 10 control steps in a row.')
+            return False
+        self.failed_solves = 0
         self.new_inputs = u_nmpc
         self.status = status
+        return True
 
     def generate_ref_trajectory(self, traj_type: TrajectoryType, **ctx_overrides):
         """Generate reference trajectory."""

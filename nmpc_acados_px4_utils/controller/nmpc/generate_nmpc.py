@@ -180,6 +180,14 @@ class QuadrotorEulerErrMPC:
                 self.ocp_solver.constraints_set(i, 'lbu', np.array([limits.lbu[0]] + [-max_rate] * 3))
                 self.ocp_solver.constraints_set(i, 'ubu', np.array([limits.ubu[0]] + [max_rate] * 3))
 
+    def restart(self, x0, xd):
+        """Forget the last iterate and start from the reference, with the vehicle at x0."""
+        self.ocp_solver.reset()
+        for i in range(self.num_steps):
+            self.ocp_solver.set(i, 'x', np.asarray(xd)[i] if i else np.asarray(x0))
+            self.ocp_solver.set(i, 'u', self.hover_ctrl)
+        self.ocp_solver.set(self.num_steps, 'x', np.asarray(xd)[-1])
+
     def solve_mpc_control(self, x0, xd, last_u, nx, nu, verbose=False, u_ref_traj=None):
         """
         Solve the MPC optimization problem with error-based cost.

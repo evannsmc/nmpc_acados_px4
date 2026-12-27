@@ -151,6 +151,9 @@ def create_parser():
         help='Prediction horizon in seconds, in the same number of steps (default: 2)'
     )
 
+    parser.add_argument('--ease-in', type=float, default=0.0,
+                        help='Join the trajectory smoothly from the hover point within this many seconds (default: 0, a jump)')
+
     return parser
 
 
@@ -295,6 +298,7 @@ def main():
         weights=args.weights,
         max_rate=args.max_rate,
         horizon=args.horizon,
+        ease_in_s=args.ease_in,
     )
 
     # Let the solver thread wait at most 0.5 ms (default 5 ms) for the other one's Python code
