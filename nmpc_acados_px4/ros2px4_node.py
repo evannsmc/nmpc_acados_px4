@@ -76,7 +76,8 @@ class OffboardControl(Node):
                  double_speed: bool = True, short: bool = False, spin: bool = False,
                  pyjoules: bool = False, csv_handler: CSVHandler | None = None, logging_enabled: bool = False,
                  flight_period_: bool | None = None, feedforward: bool = False,
-                 solve_rate: float = 100.0, weights=None, max_rate: float | None = None) -> None:
+                 solve_rate: float = 100.0, weights=None, max_rate: float | None = None,
+                 horizon: float = DEFAULT_HORIZON) -> None:
 
         super().__init__('nmpc_euler_err_offboard_node')
         self.get_logger().info(f"{BANNER}Initializing ROS 2 node: '{self.__class__.__name__}'{BANNER}")
@@ -180,7 +181,6 @@ class OffboardControl(Node):
         self.nu = u_.size()[0]
 
         generate_c_code = False
-        horizon = DEFAULT_HORIZON
         num_steps = DEFAULT_NUM_STEPS
         self.horizon = horizon
         self.num_steps = num_steps
@@ -188,10 +188,12 @@ class OffboardControl(Node):
             generate_c_code=generate_c_code,
             quadrotor=model,
             horizon=horizon,
-            num_steps=num_steps
+            num_steps=num_steps,
+            # set_new_time_steps would leave the integrator at the old step, so compile instead
+            variant='' if horizon == DEFAULT_HORIZON else f'_{horizon:g}s'
         )
         self.mpc_solver.set_tuning(weights, max_rate)
-        print(f"[Quadrotor MPC] Tuning: weights {weights or 'default'}, max rate {max_rate or 'default'}")
+        print(f"[Quadrotor MPC] Tuning: weights {weights or 'default'}, max rate {max_rate or 'default'}, horizon {horizon}")
 
         # The latest solution; replaced as a whole when a new one is ready
         self.plan: ControlPlan | None = None

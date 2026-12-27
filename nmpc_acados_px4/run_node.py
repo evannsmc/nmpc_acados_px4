@@ -144,6 +144,13 @@ def create_parser():
         help='Body-rate limit in rad/s (default: 0.8)'
     )
 
+    parser.add_argument(
+        '--horizon',
+        type=float,
+        default=DEFAULT_HORIZON,
+        help='Prediction horizon in seconds, in the same number of steps (default: 2)'
+    )
+
     return parser
 
 
@@ -287,6 +294,7 @@ def main():
         solve_rate=args.solve_rate,
         weights=args.weights,
         max_rate=args.max_rate,
+        horizon=args.horizon,
     )
 
     # Let the solver thread wait at most 0.5 ms (default 5 ms) for the other one's Python code

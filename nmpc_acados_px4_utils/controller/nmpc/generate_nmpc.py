@@ -20,7 +20,8 @@ from scipy.linalg import block_diag
 
 
 class QuadrotorEulerErrMPC:
-    def __init__(self, generate_c_code: bool, quadrotor: QuadrotorEulerModel, horizon: float, num_steps: int):
+    def __init__(self, generate_c_code: bool, quadrotor: QuadrotorEulerModel, horizon: float, num_steps: int,
+                 variant: str = ''):
         self.model = AcadosModel()
         self.quad = quadrotor
         self.model_name = 'holybro_euler_err'
@@ -41,7 +42,7 @@ class QuadrotorEulerErrMPC:
         os.makedirs(gen_root, exist_ok=True)
 
         # C code export dir and JSON path
-        self.code_export_directory = os.path.join(gen_root, f"{self.model_name}_mpc_c_generated_code")
+        self.code_export_directory = os.path.join(gen_root, f"{self.model_name}_mpc_c_generated_code{variant}")
         self.json_path = os.path.join(self.code_export_directory, f"{self.model_name}_mpc_acados_ocp.json")
 
         # The ctypes interface releases Python's global lock while acados solves, so other
