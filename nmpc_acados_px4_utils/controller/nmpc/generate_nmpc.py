@@ -159,6 +159,26 @@ class QuadrotorEulerErrMPC:
         return AcadosOcpSolver(ocp, json_file=self.json_path, generate=generate, build=generate,
                                verbose=generate)
 
+    def set_tuning(self, weights=None, max_rate=None):
+        """Change the cost weights or the body-rate limit [rad/s] without compiling again.
+
+        weights: position, velocity, roll/pitch, yaw, thrust, roll/pitch rate, yaw rate. The
+        published values are 1000, 10, 10, 100, 10, 1000, 100. As in build_ocp, the state
+        weights count twice along the horizon and once at its end.
+        """
+        if weights is not None:
+            pos, vel, tilt, yaw, thrust, rate, yaw_rate = weights
+            q = np.array([pos] * 3 + [vel] * 3 + [tilt, tilt, yaw], dtype=float)
+            W = np.diag(np.concatenate((2 * q, [thrust, rate, rate, yaw_rate])))
+            for i in range(self.num_steps):
+                self.ocp_solver.cost_set(i, 'W', W)
+            self.ocp_solver.cost_set(self.num_steps, 'W', np.diag(q))
+        if max_rate is not None:
+            limits = self.ocp_solver.acados_ocp.constraints
+            for i in range(self.num_steps):
+                self.ocp_solver.constraints_set(i, 'lbu', np.array([limits.lbu[0]] + [-max_rate] * 3))
+                self.ocp_solver.constraints_set(i, 'ubu', np.array([limits.ubu[0]] + [max_rate] * 3))
+
     def solve_mpc_control(self, x0, xd, last_u, nx, nu, verbose=False, u_ref_traj=None):
         """
         Solve the MPC optimization problem with error-based cost.

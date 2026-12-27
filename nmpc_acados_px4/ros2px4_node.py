@@ -76,7 +76,7 @@ class OffboardControl(Node):
                  double_speed: bool = True, short: bool = False, spin: bool = False,
                  pyjoules: bool = False, csv_handler: CSVHandler | None = None, logging_enabled: bool = False,
                  flight_period_: bool | None = None, feedforward: bool = False,
-                 solve_rate: float = 100.0) -> None:
+                 solve_rate: float = 100.0, weights=None, max_rate: float | None = None) -> None:
 
         super().__init__('nmpc_euler_err_offboard_node')
         self.get_logger().info(f"{BANNER}Initializing ROS 2 node: '{self.__class__.__name__}'{BANNER}")
@@ -190,6 +190,7 @@ class OffboardControl(Node):
             horizon=horizon,
             num_steps=num_steps
         )
+        self.mpc_solver.set_tuning(weights, max_rate)
 
         # The latest solution; replaced as a whole when a new one is ready
         self.plan: ControlPlan | None = None

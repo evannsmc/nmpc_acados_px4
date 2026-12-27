@@ -130,6 +130,20 @@ def create_parser():
         help='NMPC solves per second (default: 100). Commands are always sent at 100 Hz, from the newest plan'
     )
 
+    parser.add_argument(
+        '--weights',
+        type=float,
+        nargs=7,
+        metavar=('POS', 'VEL', 'TILT', 'YAW', 'THRUST', 'RATE', 'YAW_RATE'),
+        help='Cost weights (default: 1000 10 10 100 10 1000 100)'
+    )
+
+    parser.add_argument(
+        '--max-rate',
+        type=float,
+        help='Body-rate limit in rad/s (default: 0.8)'
+    )
+
     return parser
 
 
