@@ -191,6 +191,7 @@ class OffboardControl(Node):
             num_steps=num_steps
         )
         self.mpc_solver.set_tuning(weights, max_rate)
+        print(f"[Quadrotor MPC] Tuning: weights {weights or 'default'}, max rate {max_rate or 'default'}")
 
         # The latest solution; replaced as a whole when a new one is ready
         self.plan: ControlPlan | None = None

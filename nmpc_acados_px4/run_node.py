@@ -285,6 +285,8 @@ def main():
         flight_period_=flight_period,
         feedforward=feedforward,
         solve_rate=args.solve_rate,
+        weights=args.weights,
+        max_rate=args.max_rate,
     )
 
     # Let the solver thread wait at most 0.5 ms (default 5 ms) for the other one's Python code
