@@ -66,6 +66,7 @@ It contains all of `main`. The model, the cost and the default weights, limits a
 | Failed solve | ends the program | restarts the solver and tries again; ends only after more than 10 failed control steps in a row |
 | acados | Cython interface, before version 0.5.6 | ctypes interface, also version 0.5.6 and later; the solver is compiled again once |
 | Log | written at the end of the flight | also saved every second; new columns `cycle_time` and `comp_cpu_time` (read the log by column name) |
+| Logged `traj_time` | time of the last control update, up to one control period old | time of the row, like the position; matters when the error is evaluated from the log at low control rates |
 
 **New options**
 
