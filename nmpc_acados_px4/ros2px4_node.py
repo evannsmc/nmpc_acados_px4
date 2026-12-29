@@ -193,8 +193,9 @@ class OffboardControl(Node):
             quadrotor=model,
             horizon=horizon,
             num_steps=num_steps,
-            # set_new_time_steps would leave the integrator at the old step, so compile instead
-            variant='' if horizon == DEFAULT_HORIZON else f'_{horizon:g}s'
+            # set_new_time_steps would leave the integrator at the old step, so compile instead. The mass is
+            # compiled in too; only the default horizon has a stamp that notices when it changes
+            variant='' if horizon == DEFAULT_HORIZON else f'_{horizon:g}s_{self.platform.mass:.4f}kg'
         )
         self.mpc_solver.set_tuning(weights, max_rate)
         print(f"[Quadrotor MPC] Tuning: weights {weights or 'default'}, max rate {max_rate or 'default'}, horizon {horizon}, ease in {ease_in_s} s")
