@@ -29,6 +29,7 @@ This package implements a well-established NMPC technique and was built during m
 <details open>
 <summary><b>📖 Table of Contents</b></summary>
 
+- [The `flow-as-you-go` branch](#the-flow-as-you-go-branch)
 - [Workspace Layout](#workspace-layout-read-this-first)
 - [Approach](#approach)
 - [Key Features](#key-features)
@@ -49,6 +50,35 @@ This package implements a well-established NMPC technique and was built during m
 - [License](#license)
 
 </details>
+
+## The `flow-as-you-go` branch
+
+This branch is the version used for the paper *Flow As You Go: Pontryagin Tracking for Inter-Sample Feedback in Agile MPC*, where this controller is the standalone NMPC baseline.
+It contains all of `main`. The model, the cost and the default weights, limits and horizon are the same.
+
+**Different even with the default options**
+
+| | `main` | `flow-as-you-go` |
+|---|---|---|
+| Slow solves | solving and publishing share one thread, so no command is sent during a solve | the solver has its own thread, and the previous plan continues ([Late solves](#late-solves)) |
+| Playing back the plan | one 40 ms step per 10 ms command, 4 times too fast | by the time since the state was read |
+| Reference along the horizon | 50 points from start to end of the 2 s, 40.8 ms apart, although the steps are 40 ms | one point at the start of each step |
+| Failed solve | ends the program | restarts the solver and tries again; ends only after more than 10 failed control steps in a row |
+| acados | Cython interface, before version 0.5.6 | ctypes interface, also version 0.5.6 and later; the solver is compiled again once |
+| Log | written at the end of the flight | also saved every second; new columns `cycle_time` and `comp_cpu_time` (read the log by column name) |
+
+**New options**
+
+| Option | Effect | Default |
+|---|---|---|
+| `--weights POS VEL TILT YAW THRUST RATE YAW_RATE` | cost weights, without compiling again | 1000 10 10 100 10 1000 100 |
+| `--max-rate RAD_PER_S` | body-rate limit | 0.8 |
+| `--horizon SECONDS` | horizon, still in 50 steps; each value is compiled once | 2 |
+| `--solve-rate HZ` | solves per second; commands are always sent at 100 Hz | 100 |
+| `--ease-in SECONDS` | join the trajectory smoothly from the hover point | 0 (jump) |
+
+**It needs the `flow-as-you-go` branches of [`quad_trajectories`](https://github.com/evannsmc/quad_trajectories/tree/flow-as-you-go)
+(`ease_in`) and [`ROS2Logger`](https://github.com/evannsmc/ROS2Logger/tree/flow-as-you-go) (`Logger.stream`)**; with their `main`, it does not start.
 
 ## Workspace Layout (read this first)
 
